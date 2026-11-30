@@ -96,7 +96,7 @@ class Settings:
         self.wide_dead    = 0.40
 
         self.motion_sync  = False   # PTZOptics: sync pan/tilt/zoom to arrive together
-        self.motion_smooth = 5      # 0=off (snap), 1..10 = gentler accel/decel ramps
+        self.motion_smooth = 5      # 0=off (instant), 1..10 = calmer: fewer, cleaner speed changes (SpeedShaper)
 
         self.latency_comp = 0.4
         self.lost_timeout = 2.0
@@ -593,6 +593,20 @@ class VISCAController:
                 pass
         self._connected = False
 
+    def _drain(self):
+        """
+        Read and drop what the camera has sent. It answers every command with an
+        ACK and a completion, which nothing else reads unless the pulpit anchor
+        is polling positions; left alone they pile up in the socket until the
+        camera, whose replies then have nowhere to go, stops listening. Called
+        with the command lock held, never while a position query waits for its
+        own reply. Raises OSError if the camera has closed the connection.
+        """
+        s = self._sock
+        while select.select([s], [], [], 0)[0]:
+            if not s.recv(4096):
+                raise ConnectionError("camera closed the VISCA socket")
+
     def _send(self, cmd: bytes) -> bool:
         with self._lock:
             for attempt in range(2):
@@ -600,6 +614,8 @@ class VISCAController:
                     if not self.connect():
                         return False
                 try:
+                    if not self._query_lock.locked():
+                        self._drain()
                     self._sock.sendall(cmd)
                     return True
                 except Exception as e:
@@ -771,6 +787,115 @@ def smooth_speed(pos, dead, slow, fast, active=0):
     else:
         return 0.0, 0
     return speed * side, active
+
+
+class SpeedShaper:
+    """
+    Turns the speed the tracker wants (a float that wobbles with every frame)
+    into the whole VISCA speed to send, with as few changes as it can.
+
+    The camera eases into and out of every speed change by itself, and every
+    command makes it plan that again. Feeding it a staircase of 1-step changes
+    every 0.1 s, which is what a software ramp is, gives the juddering of a
+    camera that is never quite settled, and the longer the ramp the later the
+    camera starts and the further the speaker drifts first. So there is no
+    ramp here. Instead:
+
+      * It starts at once at the speed wanted (a very high one is eased in
+        over a second step, so the camera does not lurch).
+      * Once moving it holds one speed, steering by the *average* of what is
+        wanted over a moment, and only changes it when that is clearly more
+        than a step away (no flicker between 2 and 3, no 2-4-2-4 pulsing).
+        A big gap (the speaker getting away) acts on the raw wanted speed at
+        once, so a catch-up is never held back.
+      * A stop has to be wanted for a moment before it happens, so one missed
+        or jumpy frame does not stop and restart the camera. When it does
+        stop it steps down (10 → 5 → 2 → stop), not from full speed.
+
+    `strength` is Settings → Motion smoothing, 1..10: how wide the hysteresis,
+    how long the average and the holds. It never delays a start and never
+    holds back a large correction, so more smoothing is not a later camera.
+    """
+
+    START  = 0.7     # wanted speed needed to set off from rest
+    STOP   = 0.3     # a move that wants less than this is over
+    URGENT = 2.5     # a gap this big (in steps) acts on the raw wanted speed at once
+    # Each of these is  a + b × strength:
+    HOLD   = (0.10, 0.03)    # s between ordinary speed changes
+    BAND   = (0.75, 0.02)    # steps the average must differ before the speed changes
+    TAU    = (0.12, 0.04)    # s the wanted speed is averaged over while moving
+    SETTLE = (0.08, 0.01)    # s a stop must be wanted before it happens
+    FIRST  = (2.0, 0.2)      # cap on the speed a move sets off at (a higher one is eased in over a second step)
+    RAMP   = 20.0            # speed steps per second the speed may rise by: a big change is spread over a few steps, not one lurch
+    DOWN   = 5               # largest single step down while a move carries on
+    LADDER = 4               # from this speed up, a stop goes through half the speed first
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self, cur=0):
+        self.cur   = cur       # the whole speed in effect (signed)
+        self.t     = -1e9      # when it last changed
+        self.avg   = float(cur)  # the wanted speed, averaged over a moment (signed)
+        self.last  = None      # time of the previous call
+        self.ending = None     # since when a stop has been wanted
+        self.size  = 0         # how big the last change was
+
+    def _set(self, v, now):
+        self.size = abs(v - self.cur)
+        self.cur, self.t = v, now
+        return v
+
+    def step(self, want, now, strength):
+        k      = max(1, min(10, int(strength)))
+        hold, band, tau, settle = (a + b * k for a, b in (self.HOLD, self.BAND, self.TAU, self.SETTLE))
+        up     = 2 + k // 3             # largest single step up
+        first  = int(self.FIRST[0] + self.FIRST[1] * k)
+        dt     = 0.1 if self.last is None else max(0.0, min(0.5, now - self.last))
+        self.last = now
+        mag, side = abs(want), (1 if want > 0 else -1)
+        cur = self.cur
+        c = abs(cur)
+
+        if cur == 0:
+            self.avg, self.ending = 0.0, None
+            if mag < self.START:
+                return 0
+            new = min(max(1, round(mag)), first)
+            self.avg = float(side * new)
+            return self._set(side * new, now)
+
+        wrong_way = (cur > 0) != (want > 0)
+        if wrong_way or mag < self.STOP:
+            # A stop is wanted (or a turn round, which must stop first)
+            self.ending = self.ending if self.ending is not None else now
+            # A fast camera has further to run on, so it is given less benefit of the doubt
+            if now - self.ending < settle * min(1.0, 4.0 / c) or now - self.t < 0.08:
+                return cur
+            new = (1 if cur > 0 else -1) * (c // 2 if c >= self.LADDER else 0)
+            self.avg = float(new)
+            return self._set(new, now)
+        self.ending = None
+
+        a = 1.0 - math.exp(-dt / tau)
+        self.avg += a * (want - self.avg)
+        gap_raw = mag - c
+        ramped = now - self.t >= self.size / self.RAMP   # the last change has had time to take
+        if abs(gap_raw) >= self.URGENT:
+            gap, target = gap_raw, mag           # getting away (or clearly too fast): don't wait
+            self.avg = float(want)               # ...and the average starts from here, not from what it was
+            if gap > 0 and not ramped:
+                return cur
+        else:
+            if now - self.t < hold or (gap_raw > 0 and not ramped):
+                return cur
+            target = abs(self.avg)
+            gap = target - c
+        if abs(gap) < band:
+            return cur
+        new = max(1, round(target))
+        new = min(new, c + up) if gap > 0 else max(new, c - self.DOWN)
+        return self._set(side * new, now) if new != c else cur
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1189,6 +1314,7 @@ class AutoTracker:
         # jerk from starts, stops, and speed changes.
         self._pan_cmd      = 0.0
         self._tilt_cmd     = 0.0
+        self._shape        = (SpeedShaper(), SpeedShaper())   # manual mode: what speed to really send
         self._last_motion_t = time.monotonic()
         # Pulpit anchor
         self.cam_pos        = None     # (pan, tilt, t) from the position poller
@@ -1289,33 +1415,27 @@ class AutoTracker:
             print(f"[ANCHOR] Settled at the pulpit — recalling preset {s.anchor_preset}")
             self.visca.recall_preset(s.anchor_preset)
         self._pan_cmd = self._tilt_cmd = 0.0
+        self._shape_reset()
         self._prev_pan = self._prev_tilt = 0
         self.pilot.on_command(now, 0, 0)
         self.pilot.blackout(now, self.ANCHOR_MAX[self._anchor_mode] + 1.0)
         self.anchor_state, self._anchor_t = "snapping", now
         return True
 
-    @staticmethod
-    def _approach(current, target, max_delta):
-        """Step `current` toward `target` by at most `max_delta`."""
-        if target > current:
-            return min(target, current + max_delta)
-        return max(target, current - max_delta)
+    def _shape_reset(self):
+        for sh in self._shape:
+            sh.reset()
 
-    def _slew(self, current, target, dt):
+    def _shaped(self, axis, want, now):
         """
-        Ease the commanded speed toward target. motion_smooth sets how gentle
-        the ramp is (0 = snap). Braking is allowed DECEL_GAIN× quicker than
-        speeding up: with video latency on top, a slow brake is what carried
-        the camera past the subject and made it swing back.
+        The speed to send for the wanted one (manual mode). Motion smoothing 0
+        sends it as it is, instantly; 1..10 goes through SpeedShaper.
         """
-        s = SETTINGS
-        if s.motion_smooth <= 0:
-            return target
-        accel = max(8.0, 120.0 / s.motion_smooth)   # speed units / second
-        if abs(target) < abs(current) or target * current < 0:
-            accel *= self.DECEL_GAIN
-        return self._approach(current, target, accel * dt)
+        k, sh = SETTINGS.motion_smooth, self._shape[axis]
+        if k <= 0:
+            sh.reset(int(round(want)))        # stay in step if the slider is moved while moving
+            return want
+        return float(sh.step(want, now, k))
 
     def _send_move(self, now, force=False):
         pan_vel  = int(round(self._pan_cmd))
@@ -1340,13 +1460,12 @@ class AutoTracker:
         blur). Ease off instead of slamming to a stop and restarting from zero
         on the next frame — that stop/start was a big source of jerkiness.
         """
-        dt = max(0.001, min(0.25, now - self._last_motion_t))
         self._last_motion_t = now
         if SETTINGS.auto_mode:
             self._pan_cmd, self._tilt_cmd = self.pilot.coast(now)
         else:
-            self._pan_cmd  = self._slew(self._pan_cmd,  0.0, dt)
-            self._tilt_cmd = self._slew(self._tilt_cmd, 0.0, dt)
+            self._pan_cmd  = self._shaped(0, 0.0, now)
+            self._tilt_cmd = self._shaped(1, 0.0, now)
         self._send_move(now)
 
     def request_reset(self, full=True):
@@ -1483,12 +1602,11 @@ class AutoTracker:
                                                      s.tilt_fast, self._tilt_active)
         pan_target, tilt_target = -pan_speed, -tilt_speed
 
-        # Slew-rate limit: ease the commanded speed toward the target so the
-        # camera accelerates and decelerates gradually.
-        dt_motion = max(0.001, min(0.25, now - self._last_motion_t))
+        # Motion smoothing: settle on a whole speed and change it as rarely as
+        # is clean, rather than chasing the target a step at a time.
         self._last_motion_t = now
-        self._pan_cmd  = self._slew(self._pan_cmd,  pan_target,  dt_motion)
-        self._tilt_cmd = self._slew(self._tilt_cmd, tilt_target, dt_motion)
+        self._pan_cmd  = self._shaped(0, pan_target,  now)
+        self._tilt_cmd = self._shaped(1, tilt_target, now)
         self._send_move(now)
         self._sample((raw_cx, raw_cy, cx, cy, bbox_h, pred_cx), now)
         self._zoom(s, fill, now)
@@ -1565,6 +1683,7 @@ class AutoTracker:
         self._vy = 0.0
         self._pan_cmd  = 0.0
         self._tilt_cmd = 0.0
+        self._shape_reset()
         self._last_cx = None
         self._last_cy = None
         self._reset_filters()
@@ -1583,6 +1702,7 @@ class AutoTracker:
     def reset(self):
         self._vx = self._vy = 0.0
         self._pan_cmd = self._tilt_cmd = 0.0
+        self._shape_reset()
         self._last_motion_t = time.monotonic()
         self._last_cx = self._last_cy = None
         self._prev_pan = self._prev_tilt = self._prev_zoom = 0

@@ -221,7 +221,7 @@ Change a tracking value live. The change shows in Trackmind's settings panel and
 | `key` | Range | Meaning |
 |---|---|---|
 | `track_offset` | `-7`–`7` | Vertical aim point: −7 = top of head, 0 = centre, +7 = feet |
-| `motion_smooth` | `0`–`10` | Accel/decel smoothing: 0 = snappy, 10 = silkiest |
+| `motion_smooth` | `0`–`10` | Motion smoothing (manual mode): 0 = instant, 10 = fewest, calmest speed changes |
 | `zoom_target` | `20`–`90` | Auto-zoom target frame fill, in % |
 | `zoom_speed` | `0`–`7` | Auto-zoom motor speed |
 | `wide_dead` | `20`–`49` | Wide tracking line spacing, as % of the frame half-width |

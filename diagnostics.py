@@ -279,7 +279,8 @@ def analyze(records):
                       f"Smoothing, or lower latency compensation.")
     if per_min(stopstart) > STOPSTART_PER_MIN:
         issues.append(f"Stop-start stutter: {stopstart} stop→start cycles "
-                      f"({per_min(stopstart):.1f}/min). Widen the dead zones a little.")
+                      f"({per_min(stopstart):.1f}/min). Raise Motion smoothing (it holds a speed "
+                      f"through a missed frame) or widen the dead zones a little.")
     if fast_pct > HIGH_SPEED_PCT:
         issues.append(f"Running fast: pan speed >={HIGH_SPEED} for {fast_pct:.0f}% of tracked "
                       f"frames. Lower pan/tilt fast speed (4–6 suits most zoomed-in shots).")

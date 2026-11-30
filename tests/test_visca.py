@@ -68,3 +68,80 @@ def test_query_times_out_cleanly_and_socket_still_works(settings):
     assert got[-1][1][:4] == bytes([0x81, 0x01, 0x06, 0x01])
     v.disconnect()
     srv.close()
+
+
+def _chatty_camera():
+    """A TCP 'camera' that answers every command with an ACK and a completion, as a real one does."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    state = {"conn": None}
+
+    def serve():
+        conn, _ = srv.accept()
+        state["conn"] = conn
+        buf = b""
+        while True:
+            try:
+                chunk = conn.recv(256)
+            except OSError:
+                return
+            if not chunk:
+                return
+            buf += chunk
+            while b"\xff" in buf:
+                msg, buf = buf.split(b"\xff", 1)
+                try:
+                    conn.sendall(bytes([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF]))
+                except OSError:
+                    return
+    threading.Thread(target=serve, daemon=True).start()
+    return srv, state
+
+
+def _unread(sock):
+    sock.setblocking(False)
+    n = 0
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            n += len(chunk)
+    except (BlockingIOError, OSError):
+        pass
+    sock.setblocking(True)
+    return n
+
+
+def test_camera_replies_never_pile_up_unread(settings):
+    srv, state = _chatty_camera()
+    settings.camera_ip, settings.visca_port = "127.0.0.1", srv.getsockname()[1]
+    v = autotrack.VISCAController()
+    assert v.connect()
+    for i in range(300):
+        assert v.move(1 + i % 5, 0)
+        time.sleep(0.002)
+    time.sleep(0.1)
+    assert v.stop()
+    time.sleep(0.1)
+    assert _unread(v._sock) <= 12      # at most the replies to the last command or two
+    v.disconnect()
+    srv.close()
+
+
+def test_a_dropped_connection_is_noticed_and_reopened(settings):
+    srv, state = _chatty_camera()
+    settings.camera_ip, settings.visca_port = "127.0.0.1", srv.getsockname()[1]
+    v = autotrack.VISCAController()
+    assert v.connect()
+    assert v.move(2, 0)
+    time.sleep(0.1)
+    state["conn"].close()                  # the camera hangs up
+    time.sleep(0.1)
+    srv.settimeout(1.0)
+    threading.Thread(target=lambda: srv.accept(), daemon=True).start()
+    assert v.move(3, 0)                    # notices, reconnects, sends
+    assert v._connected
+    v.disconnect()
+    srv.close()

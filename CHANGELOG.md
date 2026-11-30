@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.8.8 — 2026-11-29
+
+### Smoother camera motion
+- **Motion smoothing rebuilt: it was making the camera worse.** The old setting was a software ramp: the camera was sent a staircase of one-step speed changes about every 0.1 s, so the higher the setting, the more commands it got, each one making the camera plan its move again, and the later it started on top of the video delay. At 10 it was the roughest setting, not the smoothest. Now the camera is sent a whole speed and left to ease in and out itself:
+  - **It starts the moment the speaker leaves the dead zone**, at any setting. A very high speed is eased in over a second step.
+  - **It holds one speed** and steers by an average of what is wanted over a moment, changing it only when that is clearly more than a step away. No more flicker between 2 and 3, or pulsing 2-4-2-4 while following a walker. A speaker who is getting away is still caught up at once.
+  - **One missed or jumpy frame no longer stops and restarts the camera.** A stop has to be wanted for a moment first (less at high speed, where the camera has further to run on). When it does stop from speed, it steps down (10 → 5 → 2 → stop) instead of braking from full.
+  - **Never turns round without stopping.**
+  - **Motion smoothing 0 is exactly as before** (instant). 1–10 sets how wide the hysteresis, how long the averaging and the holds are; the default stays 5. Manual mode only: Auto mode has its own motion and ignores the slider.
+  - In the camera simulator (four shots from tight to wide, video delay 0.3–0.65 s, three kinds of speaker movement, noisy detections), against the old ramp at the same slider settings: about 45–65% fewer commands to the camera, stop-starts (the camera stopping and setting off again within a second) down from 3–4.5 per 10–30 s run to under 1 (about 85% fewer), the speaker slightly nearer the middle on average (0.148–0.152 against 0.160–0.163 of the frame) and out of the picture less often. The simulator's camera is idealised, so it cannot show the mechanical judder of a real one: **this needs a try on the real camera.** If a profile with Fast speeds around 10 looks lively, lower them (4–6 suits most shots).
+- **The camera's replies are read.** A PTZ camera answers every pan/tilt command with an acknowledgement and a completion. Nothing read them unless the pulpit anchor was polling positions, so they piled up in the connection for as long as Trackmind ran, and a camera whose replies have nowhere to go can stop listening. They are now read and dropped as each command is sent, and a camera that has hung up is noticed straight away.
+
 ## v1.8.7 — 2026-11-14
 
 ### Tracking

@@ -325,15 +325,17 @@ def _score(settings, clock, mode, seeds=(21, 22)):
 def test_auto_beats_manual_on_unseen_runs(settings, clock):
     """
     The comparison the tuning was based on, on seeds the tuning never saw:
-    auto must frame at least as well as a well-tuned manual profile, with far
+    auto must frame at least as well as a well-tuned manual profile, with
     fewer stop-starts and no rougher motion than the speed-10 setting it
-    replaces.
+    replaces. (Manual mode's Motion smoothing used to be a software ramp and
+    stopped and started about 3x as often as Auto; it now holds its speed and
+    needs a moment's proof before stopping, so the gap is about 2x.)
     """
     auto = _score(settings, clock, "auto")
     m5   = _score(settings, clock, "manual5")
     m10  = _score(settings, clock, "manual10")
     assert auto["err"] <= m5["err"] * 1.05
-    assert auto["ss"] * 3 < m5["ss"]
+    assert auto["ss"] * 1.5 < m5["ss"]
     assert auto["jerk"] < m10["jerk"]
 
 

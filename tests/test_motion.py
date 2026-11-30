@@ -89,6 +89,12 @@ def test_long_loss_stops_then_goes_home(settings, clock, visca):
 
 
 def test_braking_is_quicker_than_accelerating(settings, clock, visca):
+    """
+    Slowing down must not take longer than speeding up, and must be quick in itself:
+    with the video delay on top, a slow brake carries the camera past the subject.
+    (Speeding up no longer waits on a software ramp, so this compares like with like
+    rather than expecting braking to be a multiple of a deliberately slow ramp.)
+    """
     t = AutoTracker(visca)
     n = 0
     while visca.pan > -10 and n < 200:
@@ -97,7 +103,8 @@ def test_braking_is_quicker_than_accelerating(settings, clock, visca):
     n = 0
     while visca.pan != 0 and n < 200:
         run(t, clock, 1, 0.5); n += 1
-    assert n < accel_frames / 2
+    assert n <= accel_frames
+    assert n * 0.04 <= 0.4, f"took {n * 0.04:.2f} s to stop from speed 10"
 
 
 def test_command_rate_is_limited(settings, clock, visca):

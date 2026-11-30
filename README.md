@@ -183,7 +183,7 @@ It needs a camera that answers the VISCA pan/tilt position inquiry. PTZOptics ca
 | Gentle centring | On | When the speaker stands still a little off centre (about 5–12% of the picture width, which the calm zone leaves alone), Auto eases the dot back toward the middle in one slow move: the slowest useful speed, once they have been still for 1.5 s, then a rest before it looks again. It never happens while following a walker, and not at all in a shot so tight that even the slowest speed is quick. Saved per profile. |
 | Auto status | | What Auto is doing, and what it has learned: how far one speed step moves the picture, and the video delay. |
 | Vertical aim | 2 | −7 = top of head, 0 = centered, +7 = feet. This is where the aim dot sits on the speaker. |
-| Motion smoothing | 5 | How gently the camera eases into and out of moves. 0 = instant, 10 = silkiest (slightly slower to react). |
+| Motion smoothing | 5 | How calm the camera's motion is. 0 = instant: every change in the wanted speed goes straight to the camera. 1–10 holds one speed and changes it only when it has to, doesn't stop and restart for one missed frame, and steps down to a stop; higher is calmer and moves less (the speaker may sit a little further from the middle), but never starts the camera later. Manual mode only: Auto mode has its own motion. |
 | Motion Sync | Off | PTZOptics Motion Sync: pan, tilt and zoom reach a recalled preset at the same moment. It's pushed to the camera on connect and saved per profile. |
 | Lock size check | On | While the locked speaker is out of sight (for up to 2 s), anyone smaller than 70% or larger than about 140% of them is ignored, so the lock waits instead of switching to someone seated nearby. After 2 s anyone can be picked up again. Saved per profile. |
 | Pan / Tilt · fast in Auto mode | | Auto mode uses these as its top speed. |
@@ -314,7 +314,7 @@ The full reference, with every field, error code, and example, is in [`docs/API.
 - Try **Auto mode** (the **Auto** button, or `A`). It adapts speed and smoothing to the zoom and to what the speaker is doing, so there are no speeds to tune. Pick **Calm** in Settings → Tracking if it's still too lively for your room.
 - Run the diagnostics report: `python diagnostics.py` (or `python diagnostics.py --days 30`). It lists hunting (the camera reversing direction), stop-start stutter, time spent at high speed, detection dropouts, lock rejections, and low frame rate, with a suggested fix for each.
 - **Settings → Tracking:** keep the fast speeds at 4–6 for zoomed-in shots. The tighter the shot, the further each speed step moves the picture, and with ~0.3 s of video delay a fast camera overshoots and swings back.
-- Raise the dead zones (try 0.20–0.22), lower the slow speeds, or raise motion smoothing.
+- Raise the dead zones (try 0.20–0.22), lower the slow speeds, or raise **Motion smoothing** (it holds a steady speed and doesn't stop and restart on a missed frame; 5–7 is a good place to start).
 - **Settings → Advanced:** lower latency compensation (try 0.2).
 
 **The window is blank, or Trackmind opens in the browser instead**
